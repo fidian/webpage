@@ -233,11 +233,14 @@ SUBJECT=| formail -cXSubject | $SUBJECTPROG
     | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
     FILE="$MATCH"
 
-    :0 Wah
-    | (cat - && $TIMEOUTPROG 30 $URLPROG -t "https://lite.duckduckgo.com/lite/?q=$FILE" 2>&1 || cat badfile) | $SENDMAIL -oi -t
+    # :0 Wah
+    # | (cat - && $TIMEOUTPROG 30 $URLPROG -t "https://lite.duckduckgo.com/lite/?q=$FILE" 2>&1 || cat badfile) | $SENDMAIL -oi -t
 
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    # :0 E
+    # | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+
+    :0 h
+    | cat - search-removed 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
 }
 
 :0 W
