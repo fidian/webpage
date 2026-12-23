@@ -19,9 +19,10 @@ trap 'exit 1' HUP INT TERM
 OUTPUT="$WORK/webpage.pdf"
 MAXSIZE=15728640
 
-# The copy from update-chrome comes first
+# The copy from update-chrome comes first. Newer Ubuntu versions only let
+# browsers from known packages use the sandbox, so Chrome is before Chromium.
 for BROWSER in "$PDFBROWSER" "$HERE/chrome/chrome-headless-shell" \
-    chrome-headless-shell chromium google-chrome; do
+    chrome-headless-shell google-chrome chromium; do
     [[ -z "$BROWSER" ]] || ! type -p "$BROWSER" > /dev/null || break
 done
 
