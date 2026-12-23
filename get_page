@@ -1,33 +1,43 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
-# Pipe formmail headers into this
+# Fetch a page with its images and print the reply as an email with a zip file.
 #
-# Normally this runs in the fileserver folder
+#     get_page URL < reply-headers
 
-# Reprocess formmail headers
-cat | sed "/^$/d"
+HERE=$(cd "${0%/*}" && pwd) || exit 1
 
-FILE="f_$$"
-DIR="d_$$"
-mkdir "$DIR"
+if [[ -z "$WEBPAGE_PROXY" ]]; then
+    exec "$HERE/safe-proxy" "$HERE/get_page" "$@"
+fi
 
-(
-    cd "$DIR"
-    ../../timeout 30 wget -U "" -q --tries=1 --restrict-file-names=windows \
-        --quota=5120k -nd -E -k -p -H -q -- "$1" > /dev/null 2>&1
-    C=`find . -iname \*.htm -or -iname \*.html | wc -l`
+# Reply headers, without the empty line that ends them
+sed '/^$/d'
 
-    if [[ "$C" == "0" ]]; then
-        rm -f *
-        cp ../../message.html .
-    fi
+WORK=$(mktemp -d) || exit 1
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$WORK/page"
+cd "$WORK/page" || exit 1
 
-    zip -9 "../${FILE}.zip" * > /dev/null 2>&1
-)
+if URL=$("$HERE/clean-url" "$1" 2> /dev/null); then
+    # Limit each file to 15 MB. Links grow when wget rewrites them.
+    (
+        ulimit -f 15360
+        "$HERE/timeout" 30 wget --no-config --no-hsts -U "" -q --tries=1 \
+            --restrict-file-names=windows --quota=5120k \
+            -nd -E -k -p -H -- "$URL" > /dev/null 2>&1
+    )
+fi
 
-rm -rf "$DIR"
+if [[ -z "$(find . -type f \( -iname '*.htm' -o -iname '*.html' \) -print -quit)" ]] ||
+    [[ "$(du -sk . | cut -f 1)" -gt 15360 ]]; then
+    find . -mindepth 1 -delete
+    cp "$HERE/message.html" .
+fi
+
+# The web server picks the file names. As arguments, names like "-T" would be
+# options for zip and those can run commands.
+find . -type f | zip -9 -q "$WORK/webpage.zip" -@ > /dev/null 2>&1
 
 mime-construct --output --type application/zip --attachment webpage.zip \
-   --file "${FILE}.zip"
-   
-rm "${FILE}.zip"
+    --file "$WORK/webpage.zip"

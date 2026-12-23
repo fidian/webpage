@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+#
+# Run the robot on local fixtures. No email is sent: sendmail is a stub that
+# writes files. Web requests go to a server on this machine.
+#
+#     tests/run [FOLDER]     test the copy of the robot in FOLDER
+
+TESTS=$(cd "${0%/*}" && pwd)
+SOURCE=$(cd "${1:-$TESTS/..}" && pwd)
+WORK=$(mktemp -d)
+export HOME="$WORK/home"
+ROBOT="$HOME/webpage"
+PASS=0
+FAIL=0
+SKIP=0
+mkdir -p "$HOME" "$WORK/tmp"
+cp -a "$SOURCE" "$ROBOT"
+rm -rf "$ROBOT/.git" "$ROBOT/config" "$ROBOT/banned" "$ROBOT/allowed" "$ROBOT/state"
+
+python3 "$TESTS/server.py" "$WORK/requests" "$WORK/pwned" > "$WORK/port" &
+SERVER=$!
+trap 'kill $SERVER; rm -rf "$WORK"' EXIT
+until [[ -s "$WORK/port" ]]; do sleep 0.1; done
+SITE="http://127.0.0.1:$(< "$WORK/port")"
+OTHER="http://127.0.0.2:$(< "$WORK/port")"
+
+cat > "$WORK/sendmail" << 'STUB'
+#!/bin/sh
+cat > "$(mktemp "${0%/*}/outbox.XXXXXX")"
+STUB
+chmod +x "$WORK/sendmail"
+
+# deliver ENVELOPE-SENDER: procmail clears the environment, so pass settings to it
+deliver() {
+    rm -f "$WORK"/outbox.*
+    procmail -f "$1" HOME="$HOME" SENDMAIL="$WORK/sendmail" TMPDIR="$WORK/tmp" \
+        WEBPAGE_TEST_ALLOW_LOCALHOST=1 \
+        WEBPAGE_MAX_BYTES="$WEBPAGE_MAX_BYTES" WEBPAGE_MAX_REQUESTS="$WEBPAGE_MAX_REQUESTS" \
+        "$ROBOT/procmailrc" < "$WORK/message"
+    cat "$WORK"/outbox.* > "$WORK/out" 2> /dev/null
+}
+
+# message SENDER SUBJECT [HEADER...]: deliver one email, put the answer in OUT
+message() {
+    local sender=$1 subject=$2
+    shift 2
+    rm -f "$WORK/requests" "$WORK/pwned"
+    : > "$WORK/requests"
+    printf '%s\n' "From: $sender" "To: webpage@fidian.com" "Subject: $subject" \
+        "$@" "" "Body" > "$WORK/message"
+    deliver "$sender"
+}
+
+settings() {
+    printf '%s\n' "SEARCHURL=$SITE/search?q=" "MAXPERSENDER=1000" "MAXPERDAY=1000" "$@" > "$ROBOT/config"
+    rm -rf "$ROBOT/state" "$ROBOT/banned" "$ROBOT/allowed"
+}
+
+check() {
+    local name=$1
+    shift
+
+    if "$@"; then
+        PASS=$((PASS + 1))
+        echo "ok   $name"
+    else
+        FAIL=$((FAIL + 1))
+        echo "FAIL $name"
+        [[ -z "$SHOW" ]] || head -c 1500 "$WORK/out"
+    fi
+}
+
+has() { grep -qF -e "$1" "$WORK/out"; }
+hasNot() { ! has "$1"; }
+requested() { grep -qF -e "$1" "$WORK/requests"; }
+notRequested() { ! requested "$1"; }
+silent() { [[ ! -s "$WORK/out" ]]; }
+answered() { [[ -s "$WORK/out" ]]; }
+attachment() {
+    perl -MMIME::Base64 -0777 -ne 's/.*?\n\n//s; print decode_base64($_)' "$WORK/out" > "$WORK/attachment"
+}
+smaller() { [[ $(wc -c < "$WORK/$1") -lt $2 ]]; }
+pdfText() {
+    attachment
+    pdftotext "$WORK/attachment" "$WORK/out" 2> /dev/null
+}
+
+settings
+
+echo "# Commands"
+message a@example.com "send help"
+check "send" has "HELP"
+check "reply goes to the sender" has "To: a@example.com"
+check "reply comes from the robot" has "From: Webpage Grabber <webpage@fidian.com>"
+check "reply is marked automatic" has "Auto-Submitted: auto-replied"
+message a@example.com "  send 	 help   "
+check "send with extra spaces" has "HELP"
+message a@example.com "=?UTF-8?B?c2VuZCBoZWxw?="
+check "send with an encoded subject" has "HELP"
+message a@example.com "send similar-services"
+check "send a name with a dash" hasNot "ERROR WITH YOUR REQUEST"
+message a@example.com "url $SITE/page"
+check "url" has "Fixture page"
+check "url lists links" has "[1] $SITE/next"
+check "url decodes entities once" has "a &lt; b"
+message a@example.com "source $SITE/page"
+check "source" has "<h1>Fixture page</h1>"
+message a@example.com "search two words & more"
+check "search escapes the words" requested "/search?q=two+words+%26+more"
+message a@example.com "webpage $SITE/page"
+attachment
+check "webpage has the page" grep -q "page.html" "$WORK/attachment"
+check "webpage has the picture" grep -q "pic.png" "$WORK/attachment"
+check "webpage is a valid zip" unzip -tqq "$WORK/attachment"
+message a@example.com "hello"
+check "unknown command" has "ERROR WITH YOUR REQUEST"
+message a@example.com "send help" "Cc: webpage@rumkin.com"
+check "old address" has "has moved"
+
+echo "# Files"
+message a@example.com "send nothing-here"
+check "missing file gives the error message" has "ERROR WITH YOUR REQUEST"
+message a@example.com "send h*"
+check "send ignores wildcards" hasNot "The purpose of the webpage grabber"
+echo "OTHER PERSON" > "$ROBOT/fileserver/.hidden"
+message a@example.com "send .hidden"
+check "send refuses dotfiles" hasNot "OTHER PERSON"
+echo "PASSWORD" > "$ROBOT/fetchmailrc"
+message a@example.com "send ../fetchmailrc"
+check "send refuses other folders" hasNot "PASSWORD"
+(sleep 2; ls "$ROBOT/fileserver" > "$WORK/during") &
+WATCH=$!
+message a@example.com "webpage $SITE/slow"
+wait "$WATCH"
+check "downloads are not in the public folder" bash -c "! grep -q '^[df]_' '$WORK/during'"
+
+echo "# Hostile addresses and pages"
+message a@example.com "webpage $SITE/zip-options"
+check "file names are not options for zip" test ! -e "$WORK/pwned"
+for URL in "$OTHER/secret" "$SITE/to-other" "http://2130706434:${SITE##*:}/secret" \
+    "http://0x7f.2:${SITE##*:}/secret" "http://0177.0.0.2:${SITE##*:}/secret" \
+    "http://[::ffff:127.0.0.2]:${SITE##*:}/secret" "http://0:${SITE##*:}/secret"; do
+    message a@example.com "url $URL"
+    check "url blocks ${URL/$SITE/SITE}" hasNot "SECRET"
+    message a@example.com "webpage $URL"
+    check "webpage blocks ${URL/$SITE/SITE}" notRequested "/secret"
+done
+message a@example.com "url $SITE/to-metadata"
+check "url blocks a redirect to 169.254.169.254" has "address is not allowed"
+
+# Older copies of the robot would contact these addresses
+if [[ -e "$ROBOT/safe-proxy" ]]; then
+    for HOST in 0.0.0.0 10.1.2.3 100.64.0.1 169.254.169.254 172.31.0.1 \
+        192.168.1.1 224.0.0.1 255.255.255.255 0xa9fea9fe 2852039166 "[::1]" "[::]" \
+        "[fe80::1]" "[fd00:ec2::254]" "[::ffff:169.254.169.254]" "[64:ff9b::a9fe:a9fe]" \
+        "[2002:7f00:1::]" "[2001::1]" 8.8.8.8:25; do
+        for SCHEME in http https; do
+            message a@example.com "url $SCHEME://$HOST/"
+            check "url blocks $SCHEME://$HOST" has "allowed"
+        done
+    done
+fi
+
+message a@example.com "webpage $SITE/inside"
+check "webpage blocks pictures on private addresses" notRequested "/secret"
+message a@example.com "url file:///etc/passwd"
+check "url refuses file:" hasNot "root:"
+message a@example.com "url $SITE/to-file"
+check "url refuses a redirect to file:" hasNot "root:"
+message a@example.com "url ftp://127.0.0.1/x"
+check "url refuses ftp:" has "Only http:// and https://"
+message a@example.com "url -s"
+check "url with an option" answered
+# shellcheck disable=SC2016
+for BAD in '$(touch$IFS'"$WORK"'/pwned)' '`touch$IFS'"$WORK"'/pwned`' ";touch\${IFS}$WORK/pwned" "\"|touch\${IFS}$WORK/pwned|\"" "'&touch\${IFS}$WORK/pwned&'"; do
+    for COMMAND in send url source webpage pdf search debug; do
+        message a@example.com "$COMMAND $BAD"
+        [[ ! -e "$WORK/pwned" ]] || break 2
+    done
+done
+check "no shell commands from the subject" test ! -e "$WORK/pwned"
+message "\$(touch\${IFS}$WORK/pwned)@example.com" "send help"
+check "no shell commands from the sender" test ! -e "$WORK/pwned"
+
+echo "# Limits"
+message a@example.com "source $SITE/huge"
+check "source is limited in size" smaller out 5000000
+check "source says it was cut off" has "too large"
+LONG=$(printf 'a%.0s' {1..1500})
+message a@example.com "url $SITE/links?$LONG"
+check "url output is limited" smaller out 12000000
+message a@example.com "url $SITE/links/$LONG$LONG"
+check "long addresses are refused" notRequested "/links"
+WEBPAGE_MAX_REQUESTS=1 message a@example.com "webpage $SITE/page"
+check "number of requests is limited" notRequested "/pic.png"
+WEBPAGE_MAX_BYTES=100000 message a@example.com "source $SITE/huge"
+check "number of bytes is limited" smaller out 300000
+check "temporary files are removed" test -z "$(ls -A "$WORK/tmp")"
+
+echo "# Who gets an answer"
+message webpage@fidian.com "send help"
+check "robot ignores itself" silent
+message a@example.com "send help" "X-Loop: webpage@fidian.com"
+check "robot ignores its own answers" silent
+message a@example.com "On vacation" "Auto-Submitted: auto-replied"
+check "robot ignores automatic answers" silent
+message a@example.com "Re: hello"
+check "robot ignores replies" silent
+message '"a@example.com, b@example.com"@example.com' "send help"
+check "robot ignores strange addresses" silent
+message a@example.com '=?UTF-8?Q?send_help=0ABcc:_victim@example.com?='
+check "encoded newline does not add a header" bash -c "! grep -q '^Bcc:' '$WORK/out'"
+settings
+echo "example.com" > "$ROBOT/banned"
+message a@example.com "send help"
+check "banned domain" has "you are banned"
+message a@notexample.com "send help"
+check "ban does not match part of a domain" has "HELP"
+settings
+echo "bad@example.com" > "$ROBOT/banned"
+sed -i 's/^From: .*/From: other@example.com/' "$WORK/message"
+deliver bad@example.com
+check "ban covers the envelope sender" has "you are banned"
+settings
+echo "@example.com" > "$ROBOT/allowed"
+message a@example.com "send help"
+check "allowed list, listed" has "HELP"
+message a@example.net "send help"
+check "allowed list, not listed" silent
+settings "MAXPERSENDER=2"
+message a@example.com "send help"
+message a+tag@example.com "send help"
+check "within the limit for one address" answered
+message a@example.com "send help"
+check "over the limit for one address" silent
+message b@example.com "send help"
+check "other addresses have their own limit" answered
+settings "MAXPERDAY=1"
+message a@example.com "send help"
+message b@example.com "send help"
+check "over the limit for everyone" silent
+settings "AUTHSERV=mx.example.net"
+message a@example.com "send help"
+check "authentication required, none" silent
+message a@example.com "send help" "Authentication-Results: mx.example.net; spf=pass (x: domain of a@example.com) smtp.mailfrom=a@example.com"
+check "authentication required, passed" has "HELP"
+message a@example.com "send help" "Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=a@evil.example; dkim=fail header.i=@example.com"
+check "authentication required, other domain" silent
+message a@example.com "send help" "Authentication-Results: mx.example.net; spf=fail smtp.mailfrom=a@example.com" "Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=a@example.com"
+check "authentication required, forged header" silent
+message a@example.com "send help" "Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=\"x; dkim=pass header.i=@example.com \"@evil.example"
+check "authentication required, forged value" silent
+
+echo "# Debug"
+settings "ADMINEMAIL=boss@example.com"
+message a@example.com "debug"
+check "debug answers" has "Debug Information"
+check "debug hides the system from others" hasNot "load average"
+message boss@example.com "debug example"
+check "debug shows the log to the administrator" has "Recent Results For example"
+sed -i 's/^From: .*/From: fidian@rumkin.com/' "$WORK/message"
+[[ ! -e "$ROBOT/check-sender" ]] || sed -i 's/^From: .*/From: boss@example.com/' "$WORK/message"
+deliver evil@example.com
+check "debug hides the log from a forged From" hasNot "Recent Results"
+
+echo "# PDF"
+settings
+if type -p wkhtmltopdf Xvfb pdftotext > /dev/null; then
+    message a@example.com "pdf $SITE/page"
+    pdfText
+    check "pdf" has "Fixture page"
+    message a@example.com "pdf file:///etc/passwd"
+    pdfText
+    check "pdf refuses file:" hasNot "root:"
+    echo "PRIVATE" > "$HOME/private.txt"
+    message a@example.com "pdf file://$HOME/private.txt"
+    pdfText
+    check "pdf refuses file: with a text file" hasNot "PRIVATE"
+    message a@example.com "pdf $HOME/private.txt"
+    pdfText
+    check "pdf refuses the path of a text file" hasNot "PRIVATE"
+    message a@example.com "pdf /etc/passwd"
+    pdfText
+    check "pdf refuses a local path" hasNot "root:"
+    message a@example.com "pdf $SITE/to-file"
+    pdfText
+    check "pdf refuses a redirect to file:" hasNot "root:"
+    message a@example.com "pdf $SITE/local-frame"
+    pdfText
+    check "pdf refuses frames with local files" hasNot "root:"
+    message a@example.com "pdf $OTHER/secret"
+    check "pdf blocks private addresses" notRequested "/secret"
+    message a@example.com "pdf $SITE/to-other"
+    check "pdf blocks redirects to private addresses" notRequested "/secret"
+    message a@example.com "pdf $SITE/inside"
+    check "pdf blocks frames on private addresses" notRequested "/secret"
+    check "pdf blocks web sockets to private addresses" notRequested "/socket"
+    check "pdf does not leave a copy in /tmp" test ! -e /tmp/crap
+    check "pdf removes temporary files" test -z "$(ls -A "$WORK/tmp")"
+else
+    SKIP=$((SKIP + 1))
+    echo "skip PDF, needs wkhtmltopdf, Xvfb and pdftotext"
+fi
+
+echo "$PASS passed, $FAIL failed, $SKIP skipped"
+[[ "$FAIL" == 0 ]]

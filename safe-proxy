@@ -1,0 +1,254 @@
+#!/usr/bin/perl
+#
+# Run a command so its web requests can only reach public web servers.
+#
+#     safe-proxy COMMAND [ARGUMENT...]
+#
+# Starts a small HTTP proxy on 127.0.0.1, sets http_proxy, https_proxy,
+# ftp_proxy and WEBPAGE_PROXY, runs the command, then stops the proxy. The
+# proxy resolves each host name once, refuses anything that is not a public
+# address and connects to the exact address it checked. That covers redirects,
+# images, frames, odd IP notations and DNS answers that change.
+#
+# Limits for one run, from the environment:
+#
+#     WEBPAGE_MAX_BYTES     total bytes downloaded (default 10 MB)
+#     WEBPAGE_MAX_REQUESTS  total connections (default 200)
+#
+# WEBPAGE_TEST_ALLOW_LOCALHOST=1 permits 127.0.0.1 only and is for the tests.
+
+use strict;
+use warnings;
+use IO::Handle;
+use IO::Select;
+use IO::Socket::INET;
+use Socket qw(:DEFAULT :addrinfo IPPROTO_TCP);
+
+my $CHUNK = 16384;
+my $maxBytes = $ENV{WEBPAGE_MAX_BYTES} || 10 * 1024 * 1024;
+my $maxRequests = $ENV{WEBPAGE_MAX_REQUESTS} || 200;
+my $allowLocalhost = ($ENV{WEBPAGE_TEST_ALLOW_LOCALHOST} || '') eq '1';
+
+die "Usage: safe-proxy COMMAND [ARGUMENT...]\n" unless @ARGV;
+
+# Budgets are pipes holding one byte per unit, so that every connection's
+# process draws from the same supply. A pipe holds 65536 bytes.
+sub budget {
+    my ($units) = @_;
+    pipe(my $reader, my $writer) or die "pipe: $!\n";
+    $units = 65536 if $units > 65536;
+    $writer->blocking(0);
+    syswrite($writer, 'x' x $units);
+    close($writer);
+    return $reader;
+}
+
+my $byteBudget = budget(int($maxBytes / $CHUNK) + 1);
+my $requestBudget = budget($maxRequests);
+
+sub spend {
+    my ($pipe) = @_;
+    return sysread($pipe, my $unit, 1);
+}
+
+my $listener = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1',
+    LocalPort => 0,
+    Listen => 64,
+    Proto => 'tcp'
+) or die "safe-proxy: unable to listen: $!\n";
+
+my $proxyPid = fork();
+die "fork: $!\n" unless defined $proxyPid;
+
+if (! $proxyPid) {
+    # Let go of the caller's pipes or the mail program never sees the end.
+    open(STDIN, '<', '/dev/null');
+    open(STDOUT, '>', '/dev/null');
+    open(STDERR, '>', '/dev/null');
+    serve();
+    exit(0);
+}
+
+my $url = 'http://127.0.0.1:' . $listener->sockport . '/';
+close($listener);
+delete @ENV{qw(no_proxy NO_PROXY all_proxy ALL_PROXY)};
+$ENV{$_} = $url for qw(http_proxy https_proxy HTTPS_PROXY ftp_proxy FTP_PROXY WEBPAGE_PROXY);
+
+my $status = system { $ARGV[0] } @ARGV;
+kill('TERM', $proxyPid);
+waitpid($proxyPid, 0);
+exit($status == -1 ? 127 : $status & 127 ? 128 + ($status & 127) : $status >> 8);
+
+
+sub serve {
+    $SIG{CHLD} = 'IGNORE';
+
+    while (1) {
+        my $client = $listener->accept or next;
+        my $pid = fork();
+
+        if (defined $pid && ! $pid) {
+            close($listener);
+            alarm(90);
+            handle($client);
+            exit(0);
+        }
+
+        close($client);
+    }
+}
+
+
+sub refuse {
+    my ($client, $status) = @_;
+    my $body = "$status\n";
+    syswrite($client, "HTTP/1.1 $status\r\nContent-Type: text/plain\r\n" .
+        'Content-Length: ' . length($body) . "\r\nConnection: close\r\n\r\n$body");
+}
+
+
+sub handle {
+    my ($client) = @_;
+    my $head = '';
+
+    while ($head !~ /\r?\n\r?\n/) {
+        return if length($head) > 65536;
+        return unless sysread($client, $head, 4096, length($head));
+    }
+
+    return refuse($client, '429 Too many requests for one page') unless spend($requestBudget);
+    $head =~ s/\r?\n\r?\n.*//s;
+    my ($request, @headers) = split(/\r?\n/, $head);
+    my ($method, $target, $version) = split(/ /, $request);
+    my $authority = '[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]';
+    my ($host, $port, $path);
+
+    if ($method eq 'CONNECT' && $target =~ /^($authority):(\d{1,5})$/) {
+        ($host, $port) = ($1, $2);
+    } elsif ($method =~ /^(?:GET|HEAD)$/ &&
+        $target =~ m{^http://(?:[^/?#\@]*\@)?($authority)(?::(\d{1,5}))?([/?].*)?$}i) {
+        ($host, $port, $path) = ($1, $2 || 80, $3 || '/');
+        $path = "/$path" if $path =~ /^\?/;
+    } else {
+        return refuse($client, '403 Only http and https pages are allowed');
+    }
+
+    my $server = connectPublic($host, $port);
+    return refuse($client, "$server") unless ref $server;
+
+    if ($method eq 'CONNECT') {
+        syswrite($client, "HTTP/1.1 200 Connected\r\n\r\n");
+    } else {
+        @headers = grep { !/^(?:Host|Connection|Proxy-[^:]*|Keep-Alive|Content-Length|Transfer-Encoding|Upgrade)\s*:/i } @headers;
+        my $name = $port == 80 ? $host : "$host:$port";
+        syswrite($server, join("\r\n", "$method $path HTTP/1.1", "Host: $name",
+            @headers, 'Connection: close', '', ''));
+    }
+
+    relay($client, $server);
+}
+
+
+sub relay {
+    my ($client, $server) = @_;
+    my $select = IO::Select->new($client, $server);
+    my $received = 0;
+    my $paid = 0;
+
+    while (my @ready = $select->can_read(30)) {
+        for my $from (@ready) {
+            my $size = sysread($from, my $data, $CHUNK);
+            return unless $size;
+
+            if ($from == $server) {
+                $received += $size;
+
+                while ($paid < $received) {
+                    return unless spend($byteBudget);
+                    $paid += $CHUNK;
+                }
+            }
+
+            my $to = $from == $server ? $client : $server;
+            my $offset = 0;
+
+            while ($offset < $size) {
+                my $wrote = syswrite($to, $data, $size - $offset, $offset);
+                return unless $wrote;
+                $offset += $wrote;
+            }
+        }
+    }
+}
+
+
+# Returns a connected socket or a status line that says why there is none.
+sub connectPublic {
+    my ($host, $port) = @_;
+    $host =~ s/^\[(.*)\]$/$1/;
+
+    my ($error, @found) = getaddrinfo($host, $port, { socktype => SOCK_STREAM, protocol => IPPROTO_TCP });
+    return '502 Host name not found' if $error || ! @found;
+
+    for my $info (@found) {
+        return '403 That address is not allowed' unless isPublic($info, $port);
+    }
+
+    for my $info (@found) {
+        socket(my $socket, $info->{family}, SOCK_STREAM, IPPROTO_TCP) or next;
+        my $connected = eval {
+            local $SIG{ALRM} = sub { die "timeout\n" };
+            alarm(10);
+            my $result = connect($socket, $info->{addr});
+            alarm(0);
+            $result;
+        };
+        alarm(90);
+        return $socket if $connected;
+    }
+
+    return '502 Unable to connect';
+}
+
+
+sub isPublic {
+    my ($info, $port) = @_;
+
+    if ($info->{family} == AF_INET) {
+        my $address = (unpack_sockaddr_in($info->{addr}))[1];
+        return 1 if $allowLocalhost && $address eq inet_aton('127.0.0.1');
+        my $number = unpack('N', $address);
+
+        for my $block (qw(
+            0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
+            172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24
+            192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24
+            224.0.0.0/3
+        )) {
+            my ($network, $bits) = split(/\//, $block);
+            my $shift = 32 - $bits;
+            return 0 if $number >> $shift == unpack('N', inet_aton($network)) >> $shift;
+        }
+    } elsif ($info->{family} == AF_INET6) {
+        my ($first, $second) = unpack('n2', (unpack_sockaddr_in6($info->{addr}))[1]);
+
+        # Only global unicast, 2000::/3, without 2001::/23 (Teredo and other
+        # special uses), 2001:db8::/32, 2002::/16 (6to4) and 3fff::/20.
+        return 0 if $first < 0x2000 || $first > 0x3fff;
+        return 0 if $first == 0x2001 && ($second < 0x200 || $second == 0xdb8);
+        return 0 if $first == 0x2002 || ($first == 0x3fff && $second < 0x1000);
+    } else {
+        return 0;
+    }
+
+    # Ports below 1024 that are not for the web include mail servers.
+    return 0 unless $port == 80 || $port == 443 || $port >= 1024;
+
+    # This machine's own public address. No packet is sent by a UDP connect.
+    socket(my $probe, $info->{family}, SOCK_DGRAM, 0) or return 0;
+    connect($probe, $info->{addr}) or return 1; # No route, so harmless. Try the others.
+    my ($localError, $local) = getnameinfo(getsockname($probe), NI_NUMERICHOST, NIx_NOSERV);
+    my ($remoteError, $remote) = getnameinfo($info->{addr}, NI_NUMERICHOST, NIx_NOSERV);
+    return ! $localError && ! $remoteError && $local ne $remote;
+}

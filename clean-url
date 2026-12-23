@@ -1,0 +1,30 @@
+#!/usr/bin/perl
+#
+# Print the web address to fetch for what someone typed, or fail.
+#
+#     clean-url ADDRESS     "example.com/a" becomes "http://example.com/a"
+#     clean-url -q WORDS    escape WORDS for use in a query string
+
+use strict;
+use warnings;
+
+my $value = shift(@ARGV) // '';
+
+if ($value eq '-q') {
+    $value = shift(@ARGV) // '';
+    $value =~ s/^\s+|\s+$//g;
+    $value =~ s/ /+/g;
+    $value =~ s/([^A-Za-z0-9_.~+-])/sprintf('%%%02X', ord($1))/ge;
+    print $value;
+    exit(0);
+}
+
+$value =~ s/([\x80-\xff])/sprintf('%%%02X', ord($1))/ge;
+$value = "http://$value" unless $value =~ m{^[a-z][a-z0-9+.-]*://}i;
+
+if (length($value) > 2000 || $value !~ m{^https?://[A-Za-z0-9\[][\x21-\x7e]*$}i) {
+    print STDERR "Only http:// and https:// addresses are allowed.\n";
+    exit(1);
+}
+
+print $value;

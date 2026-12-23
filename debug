@@ -1,31 +1,25 @@
 #!/usr/bin/env bash
+#
+#     debug "debug PATTERN" REPLY-ADDRESS
+#
+# Only the administrator gets details. The reply goes to REPLY-ADDRESS, so
+# forging a From header doesn't send the log to someone else.
 
-SUBJECT="$1"
-SENDER=$(echo "$2" | sed 's/.*<//' | sed 's/>.*//')
-PARAM=${SUBJECT:6}
-ADMIN_EMAIL=fidian@rumkin.com
-IS_ADMIN=false
+PARAM=${1:6}
 
-if [[ "$SENDER" == "$ADMIN_EMAIL" ]]; then
-    IS_ADMIN=true
+echo "Debug Information - $(date)"
+echo ""
+
+if [[ -z "$ADMINEMAIL" || "$2" != "$ADMINEMAIL" ]]; then
+    echo "You're not an admin, so I am not showing details."
+    exit 0
 fi
 
-cat <<EOF
-Debug Information - $(date)
-
-$(uptime)
-
-$(df -h)
-
-
-EOF
-
-if ! $IS_ADMIN; then
-    echo "You're not an admin, so I am not showing mail logs."
-else
-    # Admin: Find logs matching a query
-    echo "Recent Results For $PARAM"
-    echo "------------------------------------------------------------------"
-    echo ""
-    grep --before-context=1 --after-context=4 "^From:.*$PARAM" logs/procmail.log
-fi
+uptime
+echo ""
+df -h
+echo ""
+echo "Recent Results For $PARAM"
+echo "------------------------------------------------------------------"
+echo ""
+grep --before-context=1 --after-context=4 -e "^From:.*$PARAM" "${0%/*}/logs/procmail.log"

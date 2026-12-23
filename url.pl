@@ -10,8 +10,8 @@
 # Mode is "-s" for source, "-t" for processed text.
 
 use File::Temp;
+use FindBin;
 use HTML::TokeParser;
-use IO::File;
 use LWP;
 use LWP::UserAgent;
 use URI::URL;
@@ -19,31 +19,32 @@ use Text::Wrap;
 use strict;
 
 
-my ($Parameters) = $ARGV[1];
 my ($Mode) = $ARGV[0];
-my ($FileName, $QuotaStuff, $OldCD, $dir, $ua, $req, $res);
-my ($Results, $Config, $Subject, $UserData, $MaxSize);
-my ($fh);
+my ($Parameters);
+my ($FileName, $dir, $ua, $req, $res);
 
-if ($Parameters !~ /^[a-z]+:\/\//i)
+# Every request goes through the proxy, which blocks private addresses.
+if (! $ENV{WEBPAGE_PROXY})
 {
-    $Parameters = "http://$Parameters" if ($Parameters =~ /^www/i);
-    $Parameters = "ftp://$Parameters" if ($Parameters =~ /^ftp/i);
+    exec("$FindBin::RealBin/safe-proxy", $^X, "$FindBin::RealBin/url.pl", @ARGV);
+    die "Unable to run safe-proxy: $!\n";
 }
 
-if ($Parameters !~ /^http:\/\//i && $Parameters !~ /^ftp:\/\//i &&
-    $Parameters !~ /^gopher:\/\//i && $Parameters !~ /^news:/i &&
-    $Parameters !~ /^https:\/\//i)
-{
-    $Parameters = 'http://' . $Parameters;
-}
+open(my $clean, '-|', "$FindBin::RealBin/clean-url", $ARGV[1]) or die "clean-url: $!\n";
+$Parameters = <$clean>;
+close($clean) or exit(1);
+
+# Exit normally when stopped by a timeout so the temporary directory is removed
+$SIG{TERM} = sub { exit(1); };
 
 $dir = File::Temp->newdir(); # Automatically create new, temp directory and cleaned up at termination
 $ua = LWP::UserAgent->new(
+    protocols_allowed => ['http', 'https'],
     ssl_opts => {
-        verify_hostname => 0
+        verify_hostname => 1
     }
 );
+$ua->proxy(['http', 'https'], $ENV{WEBPAGE_PROXY});
 $ua->agent("WebPage/1.0 " . $ua->agent);
 $ua->max_size(1024 * 4096);
 $req = new HTTP::Request GET => $Parameters;
@@ -64,10 +65,9 @@ if ($res->content_type !~ /^text\//i && $res->content_type !~ /^application\/jso
     exit();
 }
 
-if ($res->header("X-Content-Range"))
+if ($res->header("Client-Aborted"))
 {
-    print "File was too large -- sending " .
-        $res->header("X-Content-Range") . "\n";
+    print "File was too large or was cut off -- sending the first part.\n\n";
 }
 
 if ($res->content_type =~ /^text\/html$/i && $Mode ne '-s')
@@ -87,7 +87,7 @@ sub HTML2TXT
     # Christopher Heschong <chris@screwdriver.net>
     my ($FileName, $UrlBase) = @_;
     my ($p, $token, @ListType, @Links);
-    my ($doctext, $url, $i, $oldterminator);
+    my ($doctext, $url, $i);
     
     $p = HTML::TokeParser->new(file => $FileName);
     @ListType = ();
@@ -195,7 +195,7 @@ sub HTML2TXT
                 $doctext .= '   ';
             }
             elsif ($token->[1] eq 'tr' ||
-                   $token =~ /^h\d/)
+                   $token->[1] =~ /^h\d/)
             {
                 $doctext .= "\n";
             }
@@ -236,24 +236,19 @@ sub HTML2TXT
     $doctext .= "\n\n\nLinks found:\n";
     while (@Links)
     {
+        # Short links grow when they are made absolute
+        if (length($doctext) > 8 * 1024 * 1024)
+        {
+            $doctext .= "  (more links not shown)\n";
+            last;
+        }
+
         $doctext .= "  [$i] ";
         $url = url(shift(@Links), $UrlBase);
         $doctext .= $url->abs . "\n";
         $i ++;
     }
     
-    print $doctext;
-    return;
-    
-    
-
-    # Get rid of some character for some reason that I forgot
-    # $doctext =~ s/\x0D/\x0A/gi;
-
-    # open(CONVERT, ">$FileName");
-    # print CONVERT $doctext;
-    # close(CONVERT);
-    $/ = $oldterminator;
     return $doctext;
 }
 
@@ -411,7 +406,7 @@ sub ShowFile
     my ($FileName) = @_;
     my ($oldterminator, $doctext);
     
-    open (CONVERT, $FileName);
+    open (CONVERT, '<', $FileName);
     $oldterminator = $/;
     undef $/;
     $doctext = <CONVERT>;
@@ -438,10 +433,8 @@ sub RecodeText
        $escapes{'#'.$_} = pack('c',$_);
     }
 
-    foreach (keys(%escapes))
-    {
-        $Text =~ s/&$_;/$escapes{$_}/eg;
-    }
+    # One pass, so "&amp;lt;" is "&lt;" and not "<"
+    $Text =~ s/&(#?\w+);/exists($escapes{$1}) ? $escapes{$1} : "&$1;"/eg;
 
     return $Text;
 }

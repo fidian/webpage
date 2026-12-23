@@ -1,26 +1,49 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
-# Pipe formmail headers into this
+# Convert a page to PDF and print the reply as an email with that file.
 #
-# Normally this runs in the fileserver folder
+#     get_pdf URL < reply-headers
 
-DIR="pdf_$$"
-mkdir "$DIR"
-cat | sed "/^$/d"
-OUTPUT="$DIR/webpage.pdf"
+HERE=$(cd "${0%/*}" && pwd) || exit 1
+
+if [[ -z "$WEBPAGE_PROXY" ]]; then
+    exec "$HERE/safe-proxy" "$HERE/get_pdf" "$@"
+fi
+
+# Reply headers, without the empty line that ends them
+sed '/^$/d'
+
+WORK=$(mktemp -d) || exit 1
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 1' HUP INT TERM
+OUTPUT="$WORK/webpage.pdf"
 
 # This must use the older version of xvfb-run that delays a fixed amount of
 # time instead of waiting for SIGUSR1 because Xvfb doesn't apparently send
 # SIGUSR1 when started from the forked procmail/fetchmail.  Couldn't
 # figure it out.
-../timeout 30 ../xvfb-run -a -s "-screen 0 1024x768x24" "wkhtmltopdf" "$1" "$OUTPUT" > "$DIR/stdout" 2> "$DIR/stderr"
+#
+# Scripts are off because web sockets ignore the proxy, so a page could use
+# them to reach private addresses. PDFSCRIPTS=yes turns scripts on.
+#
+# HOME and TMPDIR keep everything the programs write in the temporary folder.
+SCRIPTS=--disable-javascript
+[[ "$PDFSCRIPTS" != yes ]] || SCRIPTS=--enable-javascript
+
+if URL=$("$HERE/clean-url" "$1" 2> /dev/null); then
+    (
+        ulimit -f 15360
+        HOME="$WORK" TMPDIR="$WORK" "$HERE/timeout" 30 "$HERE/xvfb-run" -a \
+            -s "-screen 0 1024x768x24" wkhtmltopdf \
+            --proxy "${WEBPAGE_PROXY%/}" --disable-local-file-access \
+            --disable-plugins "$SCRIPTS" "$URL" "$OUTPUT" > /dev/null 2>&1
+    )
+fi
 
 if [[ -s "$OUTPUT" ]]; then
     mime-construct --output --type application/pdf --attachment webpage.pdf --file "$OUTPUT"
     echo ""
 else
     echo ""
-    cat pdf-timeout
+    cat "$HERE/fileserver/pdf-timeout"
 fi
-
-rm -rf "$DIR"

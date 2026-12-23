@@ -1,43 +1,75 @@
 Webpage Grabber
 ===============
 
-This is an email to web gateway service.  It uses fetchmail to receive emails, procmail to match emails against rules, then either links or wget to retrieve files.
+A robot that lets people read the web when they only have email. They send a command in the subject and it mails the page back. fetchmail downloads the mail, procmail matches the subject and a few scripts fetch the page.
+
+| Subject           | Answer                                         |
+|-------------------|------------------------------------------------|
+| `url ADDRESS`     | The page as text                               |
+| `source ADDRESS`  | The HTML source                                |
+| `webpage ADDRESS` | The page and its images in a zip file          |
+| `pdf ADDRESS`     | The page as a PDF                              |
+| `search WORDS`    | Search results as text                         |
+| `send FILE`       | A file from `fileserver/`, such as `send help` |
+| `debug`           | Status, and log entries for the administrator  |
 
 
-Setup
------
+Install
+-------
 
-This is broken into three phases so you can do a chunk at a time.
+The scripts expect to be in `~/webpage`. On Debian or Ubuntu:
 
+    sudo apt install fetchmail procmail msmtp-mta wget zip mime-construct \
+        xvfb xauth libwww-perl liblwp-protocol-https-perl libhtml-parser-perl
+    git clone https://github.com/fidian/webpage.git ~/webpage
+    cd ~/webpage
 
-### Prerequisites
-
-1. Ensure you have wget, zip, mime-construct, fetchmail, procmail, xvfb and a working SMTP server (I am using msmtp).
-2. Install LWP, LWP::Protocol::https and HTML::TokeParser via CPAN so Perl can run `url.pl`.  On Ubuntu you need libnet-ssleay-perl and libcrypt-ssleay-perl for Net::SSLeay to work.
-3. Test `url.pl` and ensure it works.  You may need to update `Text::Wrap`.
-
-        echo -n "" | ./url.pl -t https://www.yahoo.com
-
-4. Install wkhtmltopdf so you have at least version 0.12.x in the path.
-
-
-### Set up Fetchmail
-
-1. Copy `fetchmailrc-template` to `fetchmailrc`.
-2. Change permissions on `fetchmailrc`: `chmod 0600 fetchmailrc`
-3. Run `touch logs/fetchmail.log` to create the initial log file.
-
-
-### Set up Outgoing Mail
-
-1. Install a MTA.  I've configured msmtp to relay to another SMTP server.  If you use procmail to relay, you may want to investigate adding `message_size_limit = 20480000` to your config.
-2. Run the test files in `tests/`.
-3. Once that works, set up a cron job to run fetchmail.
+1. Install `wkhtmltopdf` for the `pdf` command. Debian 12 and Ubuntu 24.04 are the last releases with a package. Without it, `pdf` answers with an error message.
+2. Set up a mail program that provides `sendmail`, such as msmtp. Allow messages of at least 20 MB.
+3. Copy `fetchmailrc-template` to `fetchmailrc`, run `chmod 0600 fetchmailrc` and fill in the mailbox. Gmail needs an app password.
+4. Create `config` with your settings. See below.
+5. Try `./url.pl -t https://example.com/`.
+6. Start it from cron:
 
         @reboot fetchmail -f webpage/fetchmailrc > /dev/null 2>&1
 
 
-Configuration
--------------
+Configure
+---------
 
-Create a file called `banned` and add email addresses in there when you want users to be banned from using the system.
+The settings and their defaults are at the top of `procmailrc`. Anyone can request that file with `send procmailrc`, so put your changes in `config`, which stays private:
+
+    MYEMAIL=robot@example.com
+    ADMINEMAIL=me@example.com
+    AUTHSERV=mx.google.com
+
+* `AUTHSERV` is the name your mail provider writes at the start of its `Authentication-Results` header. **Setting it is recommended.** Without it, anyone can forge a sender and have the robot mail a page to that person.
+* `MAXPERSENDER` and `MAXPERDAY` limit the answers in 24 hours. The defaults are 30 and 300.
+* `PDFSCRIPTS=yes` runs scripts in pages for `pdf`. A hostile page can then connect to your private network.
+
+Two optional files hold one address or domain per line:
+
+* `banned`: these get a message that they are banned.
+* `allowed`: when this file exists, only these get an answer.
+
+
+Security
+--------
+
+Every download goes through `safe-proxy`, which only connects to public addresses and limits the size and number of requests. Files larger than 15 MB are not sent.
+
+procmail and wkhtmltopdf need care. procmail is maintained again but has a history of security problems; maildrop and Sieve (with Pigeonhole) are alternatives. wkhtmltopdf is abandoned and contains an old browser engine, so run the robot as its own user with no access to other files. Headless Chromium and WeasyPrint are alternatives.
+
+`logs/` holds the addresses and subjects of everyone who writes to the robot. Rotate or delete those files regularly.
+
+
+Test
+----
+
+`tests/run` sends messages through procmail with a stub in place of `sendmail` and a web server on this machine. It sends no email. The PDF tests also need `wkhtmltopdf`, `Xvfb` and `pdftotext` (from `poppler-utils`).
+
+
+Credits
+-------
+
+`xvfb-run` is by Branden Robinson, from Debian. The text conversion in `url.pl` is based on `convert.pl` by Christopher Heschong. Some files in `fileserver/` are by other authors.

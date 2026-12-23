@@ -1,8 +1,8 @@
 fetchmailrc
 logs/fetchmail.log*
 logs/procmail.log*
-fileserver/d_*
-fileserver/f_*
-fileserver/pdf_*
 wkhtmltox/
 banned
+allowed
+config
+state/

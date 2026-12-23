@@ -27,13 +27,15 @@ in one zip file:
 To: webpage@fidian.com
 Subject: webpage http://example.com/
 
-To search the internet with Google (returns 50 matches):
+To search the internet with Bing:
 To: webpage@fidian.com
-Subject: search http://example.com/
+Subject: search words to find
 
 If you want a PDF of a given webpage:
 To: webpage@fidian.com
 Subject: pdf http://example.com/
+
+Addresses must start with http:// or https:// (http:// is assumed).
 
 
 You can not download binary files directly with the webpage grabber.  So,

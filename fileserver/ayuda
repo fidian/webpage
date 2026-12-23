@@ -34,13 +34,13 @@ archivo zip (Hasta 5Mb):
 Para: webpage@fidian.com
 Asunto: webpage http://estoesunejemplo.com/
 
-Para buscar en Internet, con Google (Devuelve 50 resultados):
+Para buscar en Internet, con Bing:
 Para: webpage@fidian.com
-Asunto: search http://estoesunejemplo.com/
+Asunto: search palabras a buscar
 
 Si deseas un pdf de una página web:
 Para: webpage@fidian.com
-Asunto: pdfhttp://estoesunejemplo.com/
+Asunto: pdf http://estoesunejemplo.com/
 
 
 No puede descargar archivos binarios directamente con el Webpage. No intente

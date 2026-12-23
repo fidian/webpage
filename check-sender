@@ -1,0 +1,128 @@
+#!/usr/bin/perl
+#
+# Decide whether to answer an email. Reads the message on stdin.
+#
+#     check-sender REPLY-ADDRESS
+#
+# Prints one word: "ok", "banned", or the reason to ignore the message. The
+# settings are environment variables set in procmailrc and config:
+#
+#     MYEMAIL         address of the robot
+#     WEBPAGEDIR      folder with the "banned" and "allowed" lists and "state/"
+#     MAXPERSENDER    answers per address in 24 hours
+#     MAXPERDAY       answers to everyone in 24 hours
+#     AUTHSERV        when set, require a passing Authentication-Results header
+#                     that was added by this server
+#
+# Lists have one entry per line: an address, or a domain ("example.com" or
+# "@example.com") that also covers its subdomains.
+
+use strict;
+use warnings;
+use Fcntl qw(:DEFAULT :flock);
+
+my $dir = $ENV{WEBPAGEDIR} or die "WEBPAGEDIR is not set\n";
+my $reply = lc(shift(@ARGV) // '');
+my $headers = '';
+
+while (my $line = <STDIN>) {
+    last if $line =~ /^\r?$/;
+    $headers .= $line;
+}
+
+1 while read(STDIN, my $rest, 65536);
+$headers =~ s/\r?\n[ \t]+/ /g;
+
+# One plain address: it is placed in a header and compared with lists.
+finish('invalid-address')
+    unless $reply =~ /^[a-z0-9_][a-z0-9._%+=&'~#\/-]*\@[a-z0-9][a-z0-9.-]*$/ && length($reply) < 255;
+finish('own-address') if $reply eq lc($ENV{MYEMAIL} // '');
+
+my @from = map { lc } join(' ', $headers =~ /^From:(.*)$/mgi) =~ /([^\s<>"(),;:]+\@[^\s<>"(),;:]+)/g;
+
+finish('not-allowed') if -e "$dir/allowed" && ! listed("$dir/allowed", $reply);
+finish('not-authenticated') if $ENV{AUTHSERV} && ! authenticated();
+finish('rate-limit') unless withinLimits();
+finish('banned') if -e "$dir/banned" && listed("$dir/banned", $reply, @from);
+finish('ok');
+
+
+sub finish {
+    print "$_[0]\n";
+    exit(0);
+}
+
+
+sub listed {
+    my ($file, @addresses) = @_;
+    open(my $list, '<', $file) or die "$file: $!\n";
+
+    while (my $entry = lc(<$list> // '')) {
+        $entry =~ s/^\s+|\s+$//g;
+        next if $entry eq '' || $entry =~ /^#/;
+
+        for my $address (@addresses) {
+            return 1 if $address eq $entry;
+            next if $entry =~ /.\@/;
+            (my $domain = $entry) =~ s/^\@//;
+            return 1 if $address =~ /[\@.]\Q$domain\E$/;
+        }
+    }
+
+    return 0;
+}
+
+
+sub covers {
+    my ($proved, $address) = @_;
+    $proved =~ s/^\@//;
+    return $address eq $proved if $proved =~ /\@/;
+    return $proved ne '' && $address =~ /[\@.]\Q$proved\E$/;
+}
+
+
+# The receiving server puts its result above anything that the sender wrote, so
+# only the first header counts.
+sub authenticated {
+    my ($result) = $headers =~ /^Authentication-Results:\s*(.*)$/mi or return 0;
+    $result = lc($result);
+
+    # Quotes only appear with unusual addresses that could imitate a result.
+    return 0 if $result =~ /["\\]/;
+    1 while $result =~ s/\([^()]*\)/ /g;
+    return 0 if $result =~ /[()]/;
+    my ($server, @checks) = split(/\s*;\s*/, $result);
+    return 0 unless ($server =~ /^(\S+)/ ? $1 : '') eq lc($ENV{AUTHSERV});
+
+    for my $check (@checks) {
+        # SPF proves the envelope sender, which is where the reply goes.
+        return 1 if $check =~ /^spf=pass\b.*\bsmtp\.mailfrom=(\S+)/ && covers($1, $reply);
+
+        # The others prove the From header.
+        next unless @from == 1 && $from[0] eq $reply;
+        return 1 if $check =~ /^dkim=pass\b.*\bheader\.[id]=(\S+)/ && covers($1, $reply);
+        return 1 if $check =~ /^dmarc=pass\b.*\bheader\.from=(\S+)/ && covers($1, $reply);
+    }
+
+    return 0;
+}
+
+
+sub withinLimits {
+    my $perSender = $ENV{MAXPERSENDER} // 30;
+    my $perDay = $ENV{MAXPERDAY} // 300;
+    (my $key = $reply) =~ s/\+.*\@/\@/;
+    my $now = time;
+
+    mkdir("$dir/state", 0700);
+    sysopen(my $file, "$dir/state/answers", O_RDWR | O_CREAT, 0600) or die "state/answers: $!\n";
+    flock($file, LOCK_EX) or die "lock: $!\n";
+    my @recent = grep { /^(\d+) / && $1 > $now - 86400 } <$file>;
+    my $same = grep { /^\d+ \Q$key\E$/ } @recent;
+    return 0 if @recent >= $perDay || $same >= $perSender;
+
+    seek($file, 0, 0);
+    truncate($file, 0);
+    print $file @recent, "$now $key\n";
+    return close($file);
+}

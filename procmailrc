@@ -7,11 +7,40 @@ LOGFILE=$WEBPAGEDIR/logs/procmail.log
 LOGABSTRACT=no
 MYNAME="Webpage Grabber"
 MYEMAIL=webpage@fidian.com
+OLDEMAIL=webpage@rumkin.com
+ADMINEMAIL=fidian@rumkin.com
+SEARCHURL="https://www.bing.com/search?q="
+
+# Answers per 24 hours, for one address and for everyone.
+MAXPERSENDER=30
+MAXPERDAY=300
+
+# Name of the mail server that adds Authentication-Results. When set, only mail
+# that passes SPF, DKIM or DMARC gets an answer. For Gmail: mx.google.com
+AUTHSERV=
+
+# Run the scripts in a page when making a PDF. "yes" lets a hostile page connect
+# to private addresses with web sockets.
+PDFSCRIPTS=no
+
+LINEBUF=16384
+
+# Local changes to the settings above. This file is sent to anyone who asks for
+# it, and the config file is not.
+:0
+* ? test -f "$WEBPAGEDIR/config"
+{
+    INCLUDERC=$WEBPAGEDIR/config
+}
+
 URLPROG=$WEBPAGEDIR/url.pl
 WEBPAGEPROG=$WEBPAGEDIR/get_page
 PDFPROG=$WEBPAGEDIR/get_pdf
 TIMEOUTPROG=$WEBPAGEDIR/timeout
 DEBUGPROG=$WEBPAGEDIR/debug
+SENDPROG=$WEBPAGEDIR/send-file
+CLEANPROG=$WEBPAGEDIR/clean-url
+CHECKPROG=$WEBPAGEDIR/check-sender
 SUBJECTPROG=$WEBPAGEDIR/format-subject
 NEWLINE="
 "
@@ -22,25 +51,15 @@ WHOFROM=`formail -xFrom: \
     | sed -e 's/  */ /g' \
     | sed -e 's/^[ ]*//g' -e 's/[ ]*$//g'`
 LOG="From: $WHOFROM$NEWLINE"
-BANFILE=$WEBPAGEDIR/banned
-FROMLIST=`formail -xFrom: | sed -e 's/ *(.*)//; s/>.*//; s/.*[:<] *//'`
 
-# Magic code to decode escaped subject lines for our friendly international
-# users!  It is in two parts.  First, assign the SUBJECT variable a decoded
-# version of an encoded subject line.  Secondly, if the first one fails,
-# store the regular subject line into SUBJECT.  From there on, just use
-# "SUBJECT ??" when you want to match on the Subject header.
-#
-# http://stackoverflow.com/questions/29715013/decode-the-utf8-to-iso-8859-1-mail-subject-to-text-in-procmailrc-file
+# The address that formail replies to. This is the envelope sender.
+REPLYTO=`formail -r | formail -xTo: | sed -e 's/^ *//' -e 's/ *([^()]*) *$//' -e 's/ *$//'`
+LOG="Reply: $REPLYTO$NEWLINE"
 
-# Store "may be encoded" Subject: into SUBJECT
-:0 h
-* ^Subject:.*=\?
-SUBJECT=| formail -cXSubject: | perl -MEncode -pe '$_=encode("iso-8859-1",decode("MIME-Header",$_))' | $SUBJECTPROG
-
-# Store all remaining cases of Subject: into SUBJECT
-:0 hE
-SUBJECT=| formail -cXSubject | $SUBJECTPROG
+# Store the decoded and tidied Subject header in SUBJECT. From there on, just
+# use "SUBJECT ??" when you want to match on the Subject header. This uses
+# backticks because "SUBJECT=| ..." is always empty with procmail 3.24.
+SUBJECT=`formail -cXSubject: | $SUBJECTPROG`
 
 # Log the subject
 :0 Wc
@@ -58,7 +77,7 @@ SUBJECT=| formail -cXSubject | $SUBJECTPROG
 # that mailing lists use.
 
 :0 W
-*$ ^X-Loop: $MYEMAIL
+*$ ^X-Loop: $\MYEMAIL
 {
     LOG="Rule: Loop (/dev/null)$NEWLINE"
     :0
@@ -98,174 +117,155 @@ SUBJECT=| formail -cXSubject | $SUBJECTPROG
 }
 
 
-# Drop email from banned addresses
-# https://pr0.uk/linux/bash/script/spam/mailserver/procmail/2016/11/27/filter-a-list-of-addresses-with-procmail.html
+# Other robots, such as vacation messages
 :0 W
-* ? fgrep -qxis "$FROMLIST" "$BANFILE"
+* ^(Auto-Submitted: *auto|X-Autoreply:|X-Autorespond:|Return-Path: *<>)
 {
-    LOG="Banned$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
+    LOG="Rule: Automatic Message (/dev/null)$NEWLINE"
+    :0
+    /dev/null
+}
 
-    :0 fhw
-    | formail -ra "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    
-    :0 h
-    | cat - banned-response 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+# Values that were cut off by procmail can't be trusted
+:0 W
+* PROCMAIL_OVERFLOW ?? ^yes
+{
+    LOG="Rule: Overflow (/dev/null)$NEWLINE"
+    :0
+    /dev/null
 }
 
 
-# And here are the rules for each of the available commands.
+# Check the lists of banned and allowed addresses and the limits. No answer is
+# sent unless the program says so.
+SENDERSTATUS=`$CHECKPROG "$REPLYTO"`
 
 :0 W
-* ^TO_webpage@rumkin\.com
+* ! SENDERSTATUS ?? ^^(ok|banned)^^
+{
+    LOG="Rule: Ignored, $SENDERSTATUS (/dev/null)$NEWLINE"
+    :0
+    /dev/null
+}
+
+
+TOOLDADDRESS=no
+
+:0
+* $ ^TO_$\OLDEMAIL
+{
+    TOOLDADDRESS=yes
+}
+
+# Everything below sends one answer. Replace the message with the headers of
+# the reply. The command comes from SUBJECT, which is already set.
+:0 fhw
+| formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>" -i "To: $REPLYTO" -A "Auto-Submitted: auto-replied"
+
+MAILDIR=$WEBPAGEDIR/fileserver
+
+:0 W
+* SENDERSTATUS ?? ^^banned^^
+{
+    LOG="Rule: Banned$NEWLINE"
+
+    :0 Wh
+    | cat - banned-response | $SENDMAIL -f "$MYEMAIL" -oi -t
+}
+
+
+# And here are the rules for each of the available commands. Values from the
+# email must stay inside double quotes.
+
+:0 W
+* TOOLDADDRESS ?? ^^yes^^
 {
     LOG="Rule: Redirect to new email$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
 
-    :0 fhw
-    | formail -ra "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    
-    :0 h
-    | cat - changed-email 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | cat - changed-email | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
 :0 W
-* SUBJECT ?? ^Subject: send [0-9a-z]
-* SUBJECT ?? !^Subject: send .*(/|\.\.).*
+* SUBJECT ?? ^Subject: send \/[^ ]+
 {
+    FILE="$MATCH"
     LOG="Rule: Send$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
 
-    :0 fhw
-    * SUBJECT ?? ^Subject: send \/[^ ]*
-    | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    FILE="$MATCH"
-
-    :0 Wah
-    | cat - $FILE 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
-
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | (cat -; "$SENDPROG" "$FILE") | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
 :0 W
-* SUBJECT ?? ^Subject: url [0-9A-Za-z_:/.\]*
+* SUBJECT ?? ^Subject: url \/[^ ]+
 {
+    FILE="$MATCH"
     LOG="Rule: Url$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
-    
-    :0 fhw
-    * SUBJECT ?? ^Subject: url \/[^ ]*
-    | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    FILE="$MATCH"
 
-    :0 Wah
-    | (cat - && $TIMEOUTPROG 30 $URLPROG -t $FILE 2>&1 || cat - badfile) | $SENDMAIL -oi -t
-
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | (cat -; "$TIMEOUTPROG" 30 "$URLPROG" -t "$FILE" 2>&1 || cat badfile) | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
 :0 W
-* SUBJECT ?? ^Subject: source [0-9A-Za-z_:/.\]*
+* SUBJECT ?? ^Subject: source \/[^ ]+
 {
+    FILE="$MATCH"
     LOG="Rule: Source$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
 
-    :0 fhw
-    * SUBJECT ?? ^Subject: source \/[^ ]*
-    | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    FILE="$MATCH"
-
-    :0 Wah
-    | (cat - && $TIMEOUTPROG 30 $URLPROG -s $FILE 2>&1 || cat - badfile) | $SENDMAIL -oi -t
-
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | (cat -; "$TIMEOUTPROG" 30 "$URLPROG" -s "$FILE" 2>&1 || cat badfile) | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
 :0 W
-* SUBJECT ?? ^Subject: webpage [0-9A-Za-z_:/.\]*
+* SUBJECT ?? ^Subject: webpage \/[^ ]+
 {
+    FILE="$MATCH"
     LOG="Rule: Webpage$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
-
-    :0 fhw
-    * SUBJECT ?? ^Subject: webpage \/[^ ]*
-    | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    FILE="$MATCH"
     LOG="Webpage: $FILE$NEWLINE"
 
-    :0 Wah
-    | ($WEBPAGEPROG $FILE 2>&1) | $SENDMAIL -oi -t
-
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | "$WEBPAGEPROG" "$FILE" | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
 :0 W
-* SUBJECT ?? ^Subject: pdf [0-9A-Za-z_:/.\]*
+* SUBJECT ?? ^Subject: pdf \/[^ ]+
 {
+    FILE="$MATCH"
     LOG="Rule: Pdf$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
-
-    :0 fhw
-    * SUBJECT ?? ^Subject: pdf \/[^ ]*
-    | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    FILE="$MATCH"
     LOG="Webpage: $FILE$NEWLINE"
 
-    :0 Wah
-    | $PDFPROG $FILE | tee /tmp/crap | $SENDMAIL -oi -t
-
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | "$PDFPROG" "$FILE" | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
 :0 W
-* SUBJECT ?? ^Subject: search [-0-9A-Za-z_:/\.\\\+]*
+* SUBJECT ?? ^Subject: search \/.+
 {
-    LOG="Rule: Search$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
-
-    :0 fhw
-    * SUBJECT ?? ^Subject: search \/.*
-    | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
     FILE="$MATCH"
+    QUERY=`"$CLEANPROG" -q "$FILE"`
+    LOG="Rule: Search$NEWLINE"
 
-    :0 Wah
-    | (cat - && $TIMEOUTPROG 30 $URLPROG -t "https://www.bing.com/search?q=$FILE" 2>&1 || cat badfile) | $SENDMAIL -oi -t
-
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | (cat -; "$TIMEOUTPROG" 30 "$URLPROG" -t "$SEARCHURL$QUERY" 2>&1 || cat badfile) | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
 :0 W
-* SUBJECT ?? ^Subject: debug( [^ ]*)?
+* SUBJECT ?? ^Subject: \/debug( [^ ]*)?
 {
-    LOG="Rule: Debug$NEWLINE"
-    MAILDIR=$WEBPAGEDIR
-
-    :0 fhw
-    * SUBJECT ?? ^Subject: debug( [^ ]*)?
-    | formail -rA "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
     PARAM="$MATCH"
+    LOG="Rule: Debug$NEWLINE"
 
-    :0 Wah
-    | (cat -; $DEBUGPROG "$PARAM" "$WHOFROM") 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
-
-    :0 E
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
+    :0 Wh
+    | (cat -; "$DEBUGPROG" "$PARAM" "$REPLYTO") 2>&1 | $SENDMAIL -f "$MYEMAIL" -oi -t
 }
 
-:0 W
-{
-    LOG="Rule: Unhandled Command$NEWLINE"
-    MAILDIR=$WEBPAGEDIR/fileserver
+LOG="Rule: Unhandled Command$NEWLINE"
 
-    :0 fhw
-    | formail -ra "X-Loop: $MYEMAIL" -i "From: $MYNAME <$MYEMAIL>"
-    
-    :0 h
-    | cat - badfile 2>&1 | $SENDMAIL -f $MYEMAIL -oi -t
-}
+:0 Wh
+| cat - badfile | $SENDMAIL -f "$MYEMAIL" -oi -t
+
+# Only reached when the answer could not be sent
+LOG="Unable to send the answer$NEWLINE"
+
+:0
+/dev/null

@@ -1,0 +1,33 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # The last Ubuntu release with a wkhtmltopdf package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install programs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends procmail wget zip unzip mime-construct \
+            xvfb xauth wkhtmltopdf poppler-utils shellcheck \
+            libwww-perl liblwp-protocol-https-perl libhtml-parser-perl
+      - name: ShellCheck
+        run: |
+          shellcheck debug get_page get_pdf send-file timeout tests/run
+          shellcheck --severity=warning xvfb-run
+      - name: Perl syntax
+        run: for FILE in check-sender clean-url format-subject safe-proxy url.pl; do perl -c "$FILE" || exit 1; done
+      - name: Tests
+        run: tests/run

@@ -1,5 +1,18 @@
-#!/usr/bin/env bash
+#!/usr/bin/perl
+#
+# Tidy a Subject header: decode it for our friendly international users, then
+# make it one line with single spaces and no control characters.
+#
+# http://stackoverflow.com/questions/29715013/decode-the-utf8-to-iso-8859-1-mail-subject-to-text-in-procmailrc-file
 
-# Convert tabs to spaces and compress spaces
-# Fix spacing after poorly crafted subject line headers
-perl -pe '$_=~s/[ \t]+/ /g' | perl -pe '$_=~s/Subject: */Subject: /i'
+use strict;
+use warnings;
+use Encode;
+
+local $/;
+my $subject = <STDIN> // '';
+$subject = encode('iso-8859-1', decode('MIME-Header', $subject)) if $subject =~ /=\?/;
+$subject =~ s/[\x00-\x20\x7f]+/ /g;
+$subject =~ s/^ ?Subject: */Subject: /i;
+$subject =~ s/ $//;
+print "$subject\n";

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#
+# Print a file from the fileserver folder, or the error message.
+
+cd "${0%/*}/fileserver" || exit 1
+
+if [[ "$1" =~ ^[0-9A-Za-z][0-9A-Za-z_.-]*$ && -f "$1" ]]; then
+    cat -- "$1"
+else
+    cat badfile
+fi
