@@ -1,7 +1,8 @@
 fetchmailrc
 logs/fetchmail.log*
 logs/procmail.log*
-wkhtmltox/
+chrome/
+chrome-new.*/
 banned
 allowed
 config

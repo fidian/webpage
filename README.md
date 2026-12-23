@@ -19,12 +19,12 @@ Install
 
 The scripts expect to be in `~/webpage`. On Debian or Ubuntu:
 
-    sudo apt install fetchmail procmail msmtp-mta wget zip mime-construct \
-        xvfb xauth libwww-perl liblwp-protocol-https-perl libhtml-parser-perl
+    sudo apt install fetchmail procmail msmtp-mta wget zip mime-construct unzip \
+        libwww-perl liblwp-protocol-https-perl libhtml-parser-perl
     git clone https://github.com/fidian/webpage.git ~/webpage
     cd ~/webpage
 
-1. Install `wkhtmltopdf` for the `pdf` command. Debian 12 and Ubuntu 24.04 are the last releases with a package. Without it, `pdf` answers with an error message.
+1. For the `pdf` command, run `./update-chrome`. It puts Chrome's headless version in the `chrome` folder, about 280 MB, without administrator rights. If `chrome/chrome-headless-shell --version` misses libraries, installing `chromium` or Google Chrome with their dependencies fixes that. Without a browser, `pdf` answers with an error message.
 2. Set up a mail program that provides `sendmail`, such as msmtp. Allow messages of at least 20 MB.
 3. Copy `fetchmailrc-template` to `fetchmailrc`, run `chmod 0600 fetchmailrc` and fill in the mailbox. Gmail needs an app password.
 4. Create `config` with your settings. See below.
@@ -32,6 +32,7 @@ The scripts expect to be in `~/webpage`. On Debian or Ubuntu:
 6. Start it from cron:
 
         @reboot fetchmail -f webpage/fetchmailrc > /dev/null 2>&1
+        @weekly webpage/update-chrome
 
 
 Configure
@@ -45,7 +46,7 @@ The settings and their defaults are at the top of `procmailrc`. Anyone can reque
 
 * `AUTHSERV` is the name your mail provider writes at the start of its `Authentication-Results` header. **Setting it is recommended.** Without it, anyone can forge a sender and have the robot mail a page to that person.
 * `MAXPERSENDER` and `MAXPERDAY` limit the answers in 24 hours. The defaults are 30 and 300.
-* `PDFSCRIPTS=yes` runs scripts in pages for `pdf`. A hostile page can then connect to your private network.
+* `PDFBROWSER` is the browser for `pdf`, when it should not be the one from `update-chrome` or an installed Chrome.
 
 Two optional files hold one address or domain per line:
 
@@ -58,7 +59,9 @@ Security
 
 Every download goes through `safe-proxy`, which only connects to public addresses and limits the size and number of requests. Files larger than 15 MB are not sent.
 
-procmail and wkhtmltopdf need care. procmail is maintained again but has a history of security problems; maildrop and Sieve (with Pigeonhole) are alternatives. wkhtmltopdf is abandoned and contains an old browser engine, so run the robot as its own user with no access to other files. Headless Chromium and WeasyPrint are alternatives.
+`pdf` opens pages from strangers in a browser and runs their scripts, so keep the browser current and run the robot as its own user with no access to other files. Chrome's sandbox must work: Ubuntu 23.10 and newer only allow it for packaged browsers, so install Google Chrome there instead of using `update-chrome`.
+
+procmail is maintained again but has a history of security problems. maildrop and Sieve (with Pigeonhole) are alternatives.
 
 `logs/` holds the addresses and subjects of everyone who writes to the robot. Rotate or delete those files regularly.
 
@@ -66,10 +69,10 @@ procmail and wkhtmltopdf need care. procmail is maintained again but has a histo
 Test
 ----
 
-`tests/run` sends messages through procmail with a stub in place of `sendmail` and a web server on this machine. It sends no email. The PDF tests also need `wkhtmltopdf`, `Xvfb` and `pdftotext` (from `poppler-utils`).
+`tests/run` sends messages through procmail with a stub in place of `sendmail` and a web server on this machine. It sends no email. The PDF tests also need Chrome and `pdftotext` (from `poppler-utils`).
 
 
 Credits
 -------
 
-`xvfb-run` is by Branden Robinson, from Debian. The text conversion in `url.pl` is based on `convert.pl` by Christopher Heschong. Some files in `fileserver/` are by other authors.
+The text conversion in `url.pl` is based on `convert.pl` by Christopher Heschong. Some files in `fileserver/` are by other authors.

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fixture web server on localhost. Prints its port. Logs each request."""
 
+import socket
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -56,6 +58,16 @@ class Handler(BaseHTTPRequestHandler):
                       '<iframe src="ftp://127.0.0.2:%d/secret"></iframe>'
                       '<script>new WebSocket("ws://127.0.0.2:%d/socket")</script>'
                       % (port, port, port, port))
+        elif path == "/scripts":
+            # Tries every way that a script can connect, then says it ran
+            self.send('<p id=x>start</p><script>'
+                      'var to="127.0.0.2:%d";'
+                      'try{new WebSocket("ws://"+to+"/socket")}catch(e){}'
+                      'fetch("http://"+to+"/secret").catch(function(){});'
+                      'navigator.sendBeacon("http://"+to+"/secret","x");'
+                      'var pc=new RTCPeerConnection({iceServers:[{urls:"stun:"+to}]});'
+                      'pc.createDataChannel("a");pc.createOffer().then(function(o){pc.setLocalDescription(o)});'
+                      'x.textContent="scripts "+"ran"</script><img src="/slow?3">' % port)
         elif path == "/local-frame":
             self.send('<p>x</p><iframe width=900 height=900 src="file:///etc/passwd"></iframe>')
         elif path == "/links":
@@ -70,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         elif path == "/slow":
-            time.sleep(8)
+            time.sleep(int(self.path.partition("?")[2] or 8))
             self.send("late")
         else:
             self.send("SECRET", "text/plain")
@@ -78,5 +90,18 @@ class Handler(BaseHTTPRequestHandler):
 
 # All of 127.0.0.0/8, so tests can see requests to addresses that are blocked.
 server = ThreadingHTTPServer(("0.0.0.0", 0), Handler)
+
+
+# WebRTC uses UDP. Anything that arrives here went around the proxy.
+def udp():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("0.0.0.0", server.server_port))
+    while True:
+        sock.recvfrom(2048)
+        with open(LOG, "a") as log:
+            log.write("udp /udp\n")
+
+
+threading.Thread(target=udp, daemon=True).start()
 print(server.server_port, flush=True)
 server.serve_forever()

@@ -265,7 +265,8 @@ check "debug hides the log from a forged From" hasNot "Recent Results"
 
 echo "# PDF"
 settings
-if type -p wkhtmltopdf Xvfb pdftotext > /dev/null; then
+BROWSER=$(type -p "$ROBOT/chrome/chrome-headless-shell" chrome-headless-shell chromium google-chrome | head -n 1)
+if [[ -n "$BROWSER" ]] && type -p pdftotext > /dev/null; then
     message a@example.com "pdf $SITE/page"
     pdfText
     check "pdf" has "Fixture page"
@@ -295,11 +296,20 @@ if type -p wkhtmltopdf Xvfb pdftotext > /dev/null; then
     message a@example.com "pdf $SITE/inside"
     check "pdf blocks frames on private addresses" notRequested "/secret"
     check "pdf blocks web sockets to private addresses" notRequested "/socket"
-    check "pdf does not leave a copy in /tmp" test ! -e /tmp/crap
+    message a@example.com "pdf $SITE/scripts"
+    pdfText
+    check "pdf runs scripts" has "scripts ran"
+    check "pdf blocks scripts that use private addresses" notRequested "/secret"
+    check "pdf blocks scripts that use web sockets" notRequested "/socket"
+    check "pdf blocks scripts that use WebRTC" notRequested "/udp"
+    settings "PDFBROWSER=/bin/false"
+    message a@example.com "pdf $SITE/page"
+    check "pdf answers when the browser fails" has "It took too long"
+    settings
     check "pdf removes temporary files" test -z "$(ls -A "$WORK/tmp")"
 else
     SKIP=$((SKIP + 1))
-    echo "skip PDF, needs wkhtmltopdf, Xvfb and pdftotext"
+    echo "skip PDF, needs Chrome and pdftotext"
 fi
 
 echo "$PASS passed, $FAIL failed, $SKIP skipped"

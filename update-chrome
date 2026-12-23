@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#
+# Install or update the browser that makes PDFs. It goes in the "chrome"
+# folder next to this script and needs no administrator rights. Does nothing
+# when it is current. Run it from cron, because old browsers are not safe.
+#
+#     update-chrome
+
+set -e
+HERE=$(cd "${0%/*}" && pwd)
+LIST=https://googlechromelabs.github.io/chrome-for-testing/LATEST_RELEASE_STABLE
+FILES=https://storage.googleapis.com/chrome-for-testing-public
+
+VERSION=$(wget -qO- "$LIST")
+
+if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+    echo "Unable to find the current version" >&2
+    exit 1
+fi
+
+if [[ "$(cat "$HERE/chrome/VERSION" 2> /dev/null)" == "$VERSION" ]]; then
+    exit 0
+fi
+
+WORK=$(mktemp -d "$HERE/chrome-new.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+wget -qO "$WORK/chrome.zip" "$FILES/$VERSION/linux64/chrome-headless-shell-linux64.zip"
+unzip -q "$WORK/chrome.zip" -d "$WORK"
+NEW="$WORK/chrome-headless-shell-linux64"
+
+# Do not replace a working browser with one that does not start
+"$NEW/chrome-headless-shell" --version > /dev/null
+echo "$VERSION" > "$NEW/VERSION"
+
+if [[ -e "$HERE/chrome" ]]; then
+    mv "$HERE/chrome" "$WORK/old"
+fi
+
+mv "$NEW" "$HERE/chrome"
+echo "Installed Chrome $VERSION"

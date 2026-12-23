@@ -17,30 +17,44 @@ WORK=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 trap 'exit 1' HUP INT TERM
 OUTPUT="$WORK/webpage.pdf"
+MAXSIZE=15728640
 
-# This must use the older version of xvfb-run that delays a fixed amount of
-# time instead of waiting for SIGUSR1 because Xvfb doesn't apparently send
-# SIGUSR1 when started from the forked procmail/fetchmail.  Couldn't
-# figure it out.
-#
-# Scripts are off because web sockets ignore the proxy, so a page could use
-# them to reach private addresses. PDFSCRIPTS=yes turns scripts on.
-#
-# HOME and TMPDIR keep everything the programs write in the temporary folder.
-SCRIPTS=--disable-javascript
-[[ "$PDFSCRIPTS" != yes ]] || SCRIPTS=--enable-javascript
+# The copy from update-chrome comes first
+for BROWSER in "$PDFBROWSER" "$HERE/chrome/chrome-headless-shell" \
+    chrome-headless-shell chromium google-chrome; do
+    [[ -z "$BROWSER" ]] || ! type -p "$BROWSER" > /dev/null || break
+done
 
+# Everything must go through the proxy, which only connects to public
+# addresses: "<-loopback>" includes this machine, the resolver rule makes
+# direct connections by name fail and WebRTC may not use UDP. That last one has
+# two names: the first is for chrome-headless-shell, the second for Chrome.
+OPTIONS=(
+    --headless
+    --user-data-dir="$WORK/profile"
+    --proxy-server="${WEBPAGE_PROXY%/}"
+    --proxy-bypass-list="<-loopback>"
+    --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+    --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+    --webrtc-ip-handling-policy=disable_non_proxied_udp
+    --disable-background-networking
+    --disable-component-update
+    --disable-sync
+    --no-first-run
+    --mute-audio
+    --timeout=20000
+    --no-pdf-header-footer
+    --print-to-pdf="$OUTPUT"
+)
+
+# HOME and TMPDIR keep everything the browser writes in the temporary folder.
+# Never add --no-sandbox: the pages come from strangers.
 if URL=$("$HERE/clean-url" "$1" 2> /dev/null); then
-    (
-        ulimit -f 15360
-        HOME="$WORK" TMPDIR="$WORK" "$HERE/timeout" 30 "$HERE/xvfb-run" -a \
-            -s "-screen 0 1024x768x24" wkhtmltopdf \
-            --proxy "${WEBPAGE_PROXY%/}" --disable-local-file-access \
-            --disable-plugins "$SCRIPTS" "$URL" "$OUTPUT" > /dev/null 2>&1
-    )
+    HOME="$WORK" TMPDIR="$WORK" "$HERE/timeout" 40 \
+        "$BROWSER" "${OPTIONS[@]}" "$URL" > /dev/null 2>&1
 fi
 
-if [[ -s "$OUTPUT" ]]; then
+if [[ -s "$OUTPUT" && $(stat -c %s "$OUTPUT") -le $MAXSIZE ]]; then
     mime-construct --output --type application/pdf --attachment webpage.pdf --file "$OUTPUT"
     echo ""
 else

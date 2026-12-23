@@ -19,9 +19,9 @@ MAXPERDAY=300
 # that passes SPF, DKIM or DMARC gets an answer. For Gmail: mx.google.com
 AUTHSERV=
 
-# Run the scripts in a page when making a PDF. "yes" lets a hostile page connect
-# to private addresses with web sockets.
-PDFSCRIPTS=no
+# Browser that makes PDFs. Empty means the one from update-chrome or else an
+# installed Chrome or Chromium.
+PDFBROWSER=
 
 LINEBUF=16384
 
