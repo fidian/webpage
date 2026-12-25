@@ -83,8 +83,9 @@ else
 
 sub HTML2TXT
 {
-    # Slightly altered from convert.pl by 
+    # Slightly altered from convert.pl by
     # Christopher Heschong <chris@screwdriver.net>
+    # Not covered by the license of this project. See README.md.
     my ($FileName, $UrlBase) = @_;
     my ($p, $token, @ListType, @Links);
     my ($doctext, $url, $i);

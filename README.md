@@ -72,7 +72,12 @@ Test
 `tests/run` sends messages through procmail with a stub in place of `sendmail` and a web server on this machine. It sends no email. The PDF tests also need Chrome and `pdftotext` (from `poppler-utils`).
 
 
-Credits
+License
 -------
 
-The text conversion in `url.pl` is based on `convert.pl` by Christopher Heschong. Some files in `fileserver/` are by other authors.
+[Mozilla Public License 2.0](LICENSE). It doesn't cover these parts, which are by other people and keep their own terms:
+
+* The `HTML2TXT` function in `url.pl` is a changed version of `convert.pl` by Christopher Heschong.
+* `fileserver/bdecod`: Boogie's Decoder, copyright 1997 ESP Team.
+* `fileserver/muud`, `fileserver/netrun31` and `fileserver/netsend1`: copyright 1995 Jim Tucker.
+* `fileserver/uudecode`: a newsgroup message by Patrick Beirne from 1993.
